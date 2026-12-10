@@ -1,95 +1,145 @@
 
-const express = require("express");
 const http = require("http");
 const WebSocket = require("ws");
 
-const app = express();
-const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+const PORT = process.env.PORT || 10000;
 
-app.get("/", (req, res) => {
-  res.send(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>ESP32 LED Control</title>
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <style>
-        body {
-          font-family: Arial;
-          text-align: center;
-          background: #eef2f5;
-          padding: 25px;
-        }
-        button {
-          padding: 16px 25px;
-          margin: 10px;
-          font-size: 18px;
-          border: 0;
-          border-radius: 8px;
-          cursor: pointer;
-          color: white;
-          background: #1685d8;
-        }
-        h1 { color: #173b59; }
-      </style>
-    </head>
-    <body>
-      <h1>ESP32 WebSocket LED Control</h1>
-      <p id="status">Connecting...</p>
-      <div id="controls"></div>
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/html" });
 
-      <script>
-        const ws = new WebSocket(
-          (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host
-        );
+  res.end(`
+<!DOCTYPE html>
+<html>
+<head>
+  <title>ESP32 WebSocket LED Control</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      background: #eef2f5;
+      padding: 30px;
+    }
+    h1 { color: #16466b; }
+    button {
+      padding: 14px 22px;
+      margin: 8px;
+      border: 0;
+      border-radius: 6px;
+      color: white;
+      background: #0879c9;
+      cursor: pointer;
+    }
+    .off { background: #555; }
+  </style>
+</head>
+<body>
+  <h1>ESP32 WebSocket LED Control</h1>
+  <p id="status">Connecting to relay...</p>
+  <div id="controls"></div>
 
-        ws.onopen = () => {
-          document.getElementById("status").textContent =
-            "Connected to WebSocket server";
-        };
+  <script>
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(protocol + "//" + location.host);
 
-        ws.onclose = () => {
-          document.getElementById("status").textContent =
-            "Disconnected";
-        };
+    const status = document.getElementById("status");
 
-        for (let i = 1; i <= 4; i++) {
-          const div = document.createElement("div");          
-          div.innerHTML =
-    "<h3>LED " + i + "</h3>" +
-    "<button onclick=\"sendCommand(" + i + ", 'ON')\">LED " + i + " ON</button>" +
-    "<button onclick=\"sendCommand(" + i + ", 'OFF')\">LED " + i + " OFF</button>";
-          document.getElementById("controls").appendChild(div);
-        }
+    ws.onopen = () => {
+      status.textContent = "Connected to relay. Waiting for ESP32...";
+      ws.send(JSON.stringify({ role: "browser" }));
+    };
 
-        function sendCommand(id, state) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send("LED" + id + "_" + state);
-          }
-        }
-      </script>
-    </body>
-    </html>
+    ws.onmessage = (event) => {
+      const message = JSON.parse(event.data);
+      status.textContent = message.message || "Connected";
+    };
+
+    ws.onclose = () => {
+      status.textContent = "Disconnected. Refresh to reconnect.";
+    };
+
+    function sendCommand(id, state) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          role: "browser",
+          command: "LED" + id + "_" + state
+        }));
+      }
+    }
+
+    for (let i = 1; i <= 4; i++) {
+      const div = document.createElement("div");
+      div.innerHTML =
+        "<h3>LED " + i + "</h3>" +
+        '<button onclick="sendCommand(' + i + ', \\'ON\\')">LED ' + i + ' ON</button>' +
+        '<button class="off" onclick="sendCommand(' + i + ', \\'OFF\\')">LED ' + i + ' OFF</button>';
+      document.getElementById("controls").appendChild(div);
+    }
+  </script>
+</body>
+</html>
   `);
 });
 
+const wss = new WebSocket.Server({ server });
+
+let esp32 = null;
+const browsers = new Set();
+
 wss.on("connection", (socket) => {
-  console.log("A device or browser connected");
+  socket.on("message", (data) => {
+    let message;
 
-  socket.on("message", (message) => {
-    console.log("Received:", message.toString());
+    try {
+      message = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
 
-    wss.clients.forEach((client) => {
-      if (client !== socket && client.readyState === WebSocket.OPEN) {
-        client.send(message.toString());
+    if (message.role === "device") {
+      esp32 = socket;
+      socket.send(JSON.stringify({
+        message: "ESP32 connected to relay"
+      }));
+
+      browsers.forEach((browser) => {
+        if (browser.readyState === WebSocket.OPEN) {
+          browser.send(JSON.stringify({
+            message: "ESP32 connected successfully"
+          }));
+        }
+      });
+
+      return;
+    }
+
+    if (message.role === "browser") {
+      browsers.add(socket);
+
+      if (message.command && esp32 &&
+          esp32.readyState === WebSocket.OPEN) {
+        esp32.send(message.command);
+      } else if (message.command) {
+        socket.send(JSON.stringify({
+          message: "ESP32 is not connected yet"
+        }));
       }
-    });
+    }
+  });
+
+  socket.on("close", () => {
+    browsers.delete(socket);
+
+    if (esp32 === socket) {
+      esp32 = null;
+    }
+  });
+
+  socket.on("error", (error) => {
+    console.error("WebSocket error:", error.message);
   });
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
+server.listen(PORT, "0.0.0.0", () => {
   console.log("Server running on port " + PORT);
 });
