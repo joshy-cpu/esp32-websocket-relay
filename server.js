@@ -56,12 +56,11 @@ app.get("/", (req, res) => {
         };
 
         for (let i = 1; i <= 4; i++) {
-          const div = document.createElement("div");
-          div.innerHTML = `
-            <h3>LED ${i}</h3>
-            <button onclick="sendCommand(${i}, 'ON')">LED ${i} ON</button>
-            <button onclick="sendCommand(${i}, 'OFF')">LED ${i} OFF</button>
-          `;
+          const div = document.createElement("div");          
+          div.innerHTML =
+    "<h3>LED " + i + "</h3>" +
+    "<button onclick=\"sendCommand(" + i + ", 'ON')\">LED " + i + " ON</button>" +
+    "<button onclick=\"sendCommand(" + i + ", 'OFF')\">LED " + i + " OFF</button>";
           document.getElementById("controls").appendChild(div);
         }
 
